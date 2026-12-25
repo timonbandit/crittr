@@ -237,6 +237,7 @@ class CssTransformator {
                         type: 'rule',
                         selectors: [...(cssRule.selectors ?? [])],
                         declarations: strippedDecls,
+                        position: cssRule.position,
                     } as CssRule);
 
                     if (cssRule.declarations.length === 0) {

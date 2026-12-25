@@ -183,10 +183,11 @@ export interface CssStylesheet {
     };
 }
 
-/** Entry in einer RuleMap — ein AST-Rule mit zugehörigem MD5-Hash. */
+/** Entry in einer RuleMap — ein AST-Rule mit zugehörigem MD5-Hash und Position im Source-CSS. */
 export interface RuleMapEntry {
     hash: string;
     rule: AnyCssRule;
+    position: number;
 }
 
 export type RuleMap = Map<string, RuleMapEntry[]>;
