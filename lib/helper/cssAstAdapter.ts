@@ -84,7 +84,7 @@ function convertChildren(container: Container): AnyCssRule[] {
     const out: AnyCssRule[] = [];
     container.each((node: ChildNode) => {
         const converted = convertNode(node);
-        if (converted) out.push(converted);
+        if (converted) out.push({ ...converted, position: node.source?.start?.offset ?? 0 });
     });
     return out;
 }

@@ -25,10 +25,12 @@ const cleanUnusedProperties = (obj: unknown): void => {
     }
 };
 
-const toEntry = (rule: AnyCssRule): RuleMapEntry => ({
-    hash: hash.MD5(rule as object),
-    rule,
-});
+const toEntry = (rule: AnyCssRule): RuleMapEntry => {
+    const position = typeof rule.position === 'number' ? rule.position : 0;
+    cleanUnusedProperties(rule); // The hash must not depend on the position
+
+    return { hash: hash.MD5(rule as object), rule, position };
+};
 
 const handleRule = (ruleObj: AnyCssRule, map: RuleMap): void => {
     // Ignore comments
@@ -36,48 +38,30 @@ const handleRule = (ruleObj: AnyCssRule, map: RuleMap): void => {
         return;
     }
 
-    cleanUnusedProperties(ruleObj); // Remove position. We don't need that any longer
-
-    // Handle MediaQuery
-    if (Rule.isMediaRule(ruleObj)) {
-        const mediaRule = ruleObj as CssMediaRule;
-        const media = Ast.MEDIA_PREFIX + mediaRule.media;
-        const mediaRulesArr = map.get(media);
-        const mRules = mediaRule.rules;
-
-        if (mediaRulesArr && mediaRulesArr.length > 0) {
-            // Filter rules of the processed media query for already existing and only
-            // append rules that do not exist in the mq map yet.
-            const newRules: RuleMapEntry[] = mRules
-                .filter(mRule => {
-                    const objHash = hash.MD5(mRule as object);
-                    return !mediaRulesArr.some(entry => entry.hash === objHash);
-                })
-                .map(toEntry);
-            map.set(media, [...mediaRulesArr, ...newRules]);
-        } else {
-            map.set(media, mRules.map(toEntry));
-        }
-
-        return;
-    }
-
-    const ruleKey = Rule.generateRuleKey(ruleObj);
+    const isMedia = Rule.isMediaRule(ruleObj);
+    const ruleKey = isMedia ? Ast.MEDIA_PREFIX + (ruleObj as CssMediaRule).media : Rule.generateRuleKey(ruleObj);
     if (ruleKey === false) {
         return;
     }
 
-    const rulesArray = map.get(ruleKey);
-    const objHash = hash.MD5(ruleObj as object);
+    const entries = map.get(ruleKey) ?? [];
+    for (const rule of isMedia ? (ruleObj as CssMediaRule).rules : [ruleObj]) {
+        const entry = toEntry(rule);
+        const existing = entries.find(({ hash }) => hash === entry.hash);
 
-    if (rulesArray) {
-        // If this rule object (hash) already exists in this ruleKey ignore, else insert
-        if (!rulesArray.some(entry => entry.hash === objHash)) {
-            rulesArray.push({ hash: objHash, rule: ruleObj });
+        if (existing) {
+            // Of two identical rules the last one decides the cascade
+            existing.position = Math.max(existing.position, entry.position);
+        } else {
+            entries.push(entry);
         }
-    } else {
-        map.set(ruleKey, [{ hash: objHash, rule: ruleObj }]);
     }
+    map.set(ruleKey, entries);
+};
+
+const hasNoDeclarations = (rule: AnyCssRule): boolean => {
+    const { declarations } = rule as { declarations?: unknown[] };
+    return declarations ? declarations.length === 0 : rule.type === 'rule';
 };
 
 /**
@@ -100,45 +84,34 @@ class Ast {
         return ruleMap;
     }
 
+    /**
+     * Rebuilds the stylesheet in source order. The map groups rules by key, so
+     * following the map instead would move rules and change the cascade.
+     */
     static getAstOfRuleMap(ruleMap: RuleMap): CssStylesheet {
-        const ast: CssStylesheet = {
-            type: 'stylesheet',
-            stylesheet: {
-                rules: [],
-            },
-        };
-        const astRules = ast.stylesheet.rules;
+        const astRules: AnyCssRule[] = [];
+        const entries = [...ruleMap]
+            .flatMap(([ruleKey, ruleEntries]) => ruleEntries.map(entry => ({ ...entry, ruleKey })))
+            .sort((entry1, entry2) => entry1.position - entry2.position);
+        let currentMediaKey: string | null = null;
 
-        for (const [ruleKey, rulesObj] of ruleMap) {
-            const firstRule = rulesObj[0]?.rule as Record<string, unknown> | undefined;
-            if (!firstRule) {
+        for (const { rule, ruleKey } of entries) {
+            if (hasNoDeclarations(rule)) {
                 continue;
             }
 
-            // Empty declarations break reworkcss/css.
-            // https://github.com/reworkcss/css/issues/92
-            if (Object.hasOwn(firstRule, 'declarations') && Array.isArray(firstRule.declarations) && firstRule.declarations.length === 0) {
-                break;
-            }
-
-            if (firstRule.type === 'rule' && !Object.hasOwn(firstRule, 'declarations')) {
-                break;
-            }
-
-            // Is this rule a media query?
-            if (ruleKey.includes(Ast.MEDIA_PREFIX)) {
-                const mqStr = ruleKey.replace(Ast.MEDIA_PREFIX, '');
-                astRules.push({
-                    type: 'media',
-                    media: mqStr,
-                    rules: rulesObj.map(entry => entry.rule),
-                } as CssMediaRule);
+            if (!Ast.isMediaObj(ruleKey)) {
+                currentMediaKey = null;
+                astRules.push(rule);
+            } else if (ruleKey === currentMediaKey) {
+                (astRules.at(-1) as CssMediaRule).rules.push(rule);
             } else {
-                astRules.push(...rulesObj.map(entry => entry.rule));
+                currentMediaKey = ruleKey;
+                astRules.push({ type: 'media', media: ruleKey.replace(Ast.MEDIA_PREFIX, ''), rules: [rule] });
             }
         }
 
-        return ast;
+        return { type: 'stylesheet', stylesheet: { rules: astRules } };
     }
 
     static isMediaObj(ruleKey: string): boolean {
